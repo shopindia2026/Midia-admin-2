@@ -1,0 +1,732 @@
+<!doctype html>
+<!--
+=====================================================================
+ AMAN VIDEO CLOUD  -  admin panel (admin.html)  +  public site (index.html)
+ Firebase Auth + Firestore + Storage + Hosting. No Cloud Functions.
+=====================================================================
+ SETUP (5 steps)
+ 1. Firebase Console: create project. Enable Authentication > Email/Password.
+    Authentication > Users > "Add user": create the ONE admin (email+password).
+    (Optional but recommended: Authentication > Settings > User actions:
+     turn OFF "Enable create (sign-up)" so nobody can register.)
+ 2. Create Firestore Database and Storage (production mode).
+ 3. Firebase config is already filled in. Set ADMIN_EMAIL in the CONFIG block of THIS file (admin.html).
+ 4. Paste the RULES below into Firestore > Rules and Storage > Rules (replace
+    amankumaryt1010@gmail.com with the same admin email). Publish both.
+ 5. Deploy: put index.html AND admin.html in the public/ folder, run
+    `firebase deploy --only hosting`. Public site: <your-site>/   Admin: <your-site>/admin.html
+
+ ---------------- FIRESTORE RULES ----------------
+ rules_version = '2';
+ service cloud.firestore {
+   match /databases/{database}/documents {
+     function isAdmin() {
+       return request.auth != null && request.auth.token.email == 'amankumaryt1010@gmail.com';
+     }
+     function okFields(d) {
+       return d.title is string && d.title.size() >= 1 && d.title.size() <= 150
+         && d.description is string && d.description.size() <= 5000
+         && d.category in ['General','Promos','Tutorials','Business','Events','Entertainment','Education','Other']
+         && d.published is bool
+         && d.duration is number && d.duration > 0 && d.duration <= 86400
+         && d.fileSize is int && d.fileSize > 0 && d.fileSize <= 3221225472
+         && d.mimeType in ['video/mp4','video/webm','video/ogg','video/quicktime','video/x-m4v']
+         && d.storagePath is string
+         && d.storagePath.matches('videos/[A-Za-z0-9]{20}/video\\.(mp4|webm|ogv|ogg|mov|m4v)')
+         && d.downloadUrl is string && d.thumbnailUrl is string && d.thumbnailPath is string
+         && d.viewCount is int && d.viewCount >= 0
+         && d.searchTokens is list && d.searchTokens.size() <= 400
+         && d.updatedAt == request.time;
+     }
+     match /videos/{id} {
+       allow read: if resource.data.published == true || isAdmin();
+       allow create: if isAdmin() && okFields(request.resource.data)
+         && request.resource.data.createdAt == request.time
+         && request.resource.data.viewCount == 0;
+       allow update: if (isAdmin() && okFields(request.resource.data)
+           && request.resource.data.createdAt == resource.data.createdAt
+           && request.resource.data.storagePath == resource.data.storagePath
+           && request.resource.data.fileSize == resource.data.fileSize)
+         || (resource.data.published == true
+           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewCount'])
+           && request.resource.data.viewCount == resource.data.viewCount + 1);
+       allow delete: if isAdmin();
+     }
+   }
+ }
+
+ ---------------- STORAGE RULES ----------------
+ rules_version = '2';
+ service firebase.storage {
+   match /b/{bucket}/o {
+     function isAdmin() {
+       return request.auth != null && request.auth.token.email == 'amankumaryt1010@gmail.com';
+     }
+     match /videos/{videoId}/{fileName} {
+       allow read, delete: if isAdmin();
+       allow create, update: if isAdmin()
+         && fileName.matches('video\\.(mp4|webm|ogv|ogg|mov|m4v)')
+         && request.resource.size > 0 && request.resource.size <= 3221225472
+         && request.resource.contentType.matches('video/(mp4|webm|ogg|quicktime|x-m4v)');
+     }
+     match /thumbnails/{videoId}/{fileName} {
+       allow read, delete: if isAdmin();
+       allow create, update: if isAdmin()
+         && request.resource.size > 0 && request.resource.size <= 5242880
+         && request.resource.contentType.matches('image/(jpeg|png|webp)');
+     }
+   }
+ }
+ (Public playback uses the unguessable download-token URL saved in published
+  Firestore documents; Storage supports HTTP Range requests for seeking.)
+
+ ---------------- FIRESTORE INDEXES ----------------
+ Create on first use: when a query needs an index the app shows the error with a
+ one-click link to create it in the Firebase Console (a few minutes to build):
+   videos: published ASC, createdAt DESC
+   videos: published ASC, category ASC, createdAt DESC
+   videos: published ASC, searchTokens ARRAY, createdAt DESC
+   videos: published ASC, category ASC, searchTokens ARRAY, createdAt DESC
+   videos: searchTokens ARRAY, createdAt DESC
+=====================================================================
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>Admin — Aman Video Cloud</title>
+<meta name="theme-color" content="#0b0a0d">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%23ff7a50'/%3E%3Cpath d='M15 12v16l13-8z' fill='%2314100c'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #0b0a0d;
+  --bg-2: #121117;
+  --panel: #17151d;
+  --panel-2: #1e1b26;
+  --line: #2a2634;
+  --text: #f3f0f7;
+  --muted: #9b95a8;
+  --accent: #ff8a3d;
+  --accent-2: #ff5e62;
+  --ok: #3ddc97;
+  --warn: #ffc857;
+  --danger: #ff5468;
+  --radius: 14px;
+  --shadow: 0 10px 30px rgba(0, 0, 0, .45);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  min-height: 100vh;
+  background-image: radial-gradient(900px 420px at 85% -10%, rgba(255, 94, 98, .13), transparent 60%),
+                    radial-gradient(800px 380px at -10% 0%, rgba(255, 138, 61, .10), transparent 60%);
+  background-repeat: no-repeat;
+}
+a { color: inherit; text-decoration: none; }
+img { max-width: 100%; display: block; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+.hidden { display: none !important; }
+.wrap { width: min(1280px, 100% - 32px); margin-inline: auto; }
+code { background: var(--panel-2); padding: 2px 6px; border-radius: 6px; font-size: .9em; }
+
+/* ---- header ---- */
+.site-header { position: sticky; top: 0; z-index: 50; background: rgba(11, 10, 13, .85); backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
+.nav { display: flex; align-items: center; gap: 16px; height: 64px; }
+.logo { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; letter-spacing: .2px; white-space: nowrap; }
+.logo b { background: linear-gradient(90deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.nav .grow { flex: 1; }
+.search { position: relative; flex: 1; max-width: 520px; margin-inline: auto; }
+.search input { width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 10px 44px 10px 18px; outline: none; }
+.search input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255, 138, 61, .18); }
+.search button { position: absolute; right: 4px; top: 4px; bottom: 4px; width: 36px; border: 0; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #1a0f08; font-weight: 700; }
+.nav-links { display: flex; gap: 6px; }
+.nav-links a { padding: 8px 14px; border-radius: 999px; color: var(--muted); }
+.nav-links a:hover { color: var(--text); background: var(--panel); }
+
+/* ---- hero + chips ---- */
+.hero { padding: 34px 0 10px; }
+.hero h1 { margin: 0 0 6px; font-size: clamp(26px, 4.5vw, 42px); line-height: 1.1; }
+.hero p { margin: 0; color: var(--muted); }
+.chips { display: flex; gap: 8px; overflow-x: auto; padding: 16px 0 6px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.chips::-webkit-scrollbar { display: none; }
+.chip { flex: none; border: 1px solid var(--line); background: var(--panel); color: var(--muted); padding: 7px 16px; border-radius: 999px; }
+.chip:hover { color: var(--text); }
+.chip.active { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #1a0f08; border-color: transparent; font-weight: 700; }
+
+/* ---- sections / grid ---- */
+.section { margin: 26px 0 8px; }
+.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.section-head h2 { margin: 0; font-size: 20px; }
+.count { color: var(--muted); font-size: 14px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 20px 16px; }
+.card { display: block; border-radius: var(--radius); transition: transform .15s ease; }
+.card:hover { transform: translateY(-3px); }
+.thumb { position: relative; aspect-ratio: 16/9; border-radius: var(--radius); overflow: hidden; background: var(--panel-2); border: 1px solid var(--line); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; }
+.thumb-ph { width: 100%; height: 100%; display: grid; place-items: center; font-size: 34px; color: var(--muted); background: linear-gradient(135deg, #1f1b29, #15131b); }
+.dur { position: absolute; right: 8px; bottom: 8px; background: rgba(0, 0, 0, .78); padding: 2px 7px; border-radius: 6px; font-size: 12px; font-weight: 600; }
+.card-body { padding: 10px 2px 0; }
+.card h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.meta { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; color: var(--muted); font-size: 12.5px; }
+.chip-sm { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 0 7px; color: var(--text); font-size: 11.5px; }
+.skeleton { aspect-ratio: 16/11; border-radius: var(--radius); background: linear-gradient(100deg, var(--panel) 30%, var(--panel-2) 50%, var(--panel) 70%); background-size: 300% 100%; animation: sk 1.3s linear infinite; }
+@keyframes sk { to { background-position: -150% 0; } }
+
+.state { text-align: center; padding: 56px 16px; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--radius); }
+.state h3 { color: var(--text); margin: 0 0 6px; }
+.banner-error { background: #3a1018; border-bottom: 1px solid #7a2030; color: #ffd6dc; padding: 12px 16px; text-align: center; }
+
+/* ---- pager ---- */
+.pager { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 28px 0 40px; }
+.pager span { color: var(--muted); min-width: 90px; text-align: center; }
+
+/* ---- buttons / forms ---- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 10px 16px; font-weight: 600; min-height: 42px; transition: background .15s, border-color .15s; }
+.btn:hover:not(:disabled) { background: var(--panel-2); border-color: #3a3547; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #1a0f08; border-color: transparent; }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.08); background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+.btn.danger { color: var(--danger); border-color: #5a2430; }
+.btn.danger:hover:not(:disabled) { background: #2b1218; }
+.btn.small { padding: 6px 12px; min-height: 34px; font-size: 13.5px; border-radius: 8px; }
+.field { display: grid; gap: 6px; margin-bottom: 14px; }
+.field label { font-size: 13px; color: var(--muted); font-weight: 600; }
+.input, select.input, textarea.input { width: 100%; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; outline: none; }
+.input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255, 138, 61, .16); }
+textarea.input { min-height: 110px; resize: vertical; }
+.hint { font-size: 12.5px; color: var(--muted); }
+.err { color: var(--danger); font-size: 13.5px; min-height: 1.2em; }
+
+/* ---- toast ---- */
+#toasts { position: fixed; left: 50%; transform: translateX(-50%); bottom: 20px; z-index: 300; display: grid; gap: 8px; width: min(440px, calc(100% - 24px)); }
+.toast { background: var(--panel-2); border: 1px solid var(--line); border-left: 4px solid var(--accent); padding: 12px 14px; border-radius: 10px; box-shadow: var(--shadow); transition: opacity .3s, transform .3s; }
+.toast.ok { border-left-color: var(--ok); }
+.toast.error { border-left-color: var(--danger); }
+.toast.out { opacity: 0; transform: translateY(8px); }
+
+footer.site-footer { border-top: 1px solid var(--line); padding: 26px 0 40px; color: var(--muted); font-size: 13.5px; text-align: center; }
+
+/* ---- watch page ---- */
+.watch-layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 26px; padding: 22px 0 40px; align-items: start; }
+.player { position: relative; background: #000; border-radius: var(--radius); overflow: hidden; aspect-ratio: 16/9; user-select: none; -webkit-user-select: none; border: 1px solid var(--line); }
+.player video { width: 100%; height: 100%; display: block; background: #000; }
+.player:fullscreen { border-radius: 0; border: 0; aspect-ratio: auto; }
+.player:-webkit-full-screen { border-radius: 0; aspect-ratio: auto; }
+.player .big { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.player .big i { width: 76px; height: 76px; border-radius: 50%; background: rgba(0, 0, 0, .55); display: grid; place-items: center; font-style: normal; font-size: 30px; transition: opacity .2s; }
+.player.playing .big i { opacity: 0; }
+.player .spin { position: absolute; inset: 0; display: none; place-items: center; pointer-events: none; }
+.player.loading .spin { display: grid; }
+.spin b { width: 46px; height: 46px; border: 4px solid rgba(255, 255, 255, .25); border-top-color: #fff; border-radius: 50%; animation: rot .8s linear infinite; }
+@keyframes rot { to { transform: rotate(360deg); } }
+.player .error-box { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 20px; background: rgba(0, 0, 0, .82); }
+.player.failed .error-box { display: grid; z-index: 6; }
+.player.failed .big, .player.failed .controls { display: none; }
+.controls { position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 12px 8px; background: linear-gradient(transparent, rgba(0, 0, 0, .85)); transition: opacity .25s; }
+.player.idle.playing .controls { opacity: 0; pointer-events: none; }
+.player.idle.playing { cursor: none; }
+.seek-wrap { position: relative; height: 22px; display: flex; align-items: center; }
+.seek-track { position: absolute; left: 0; right: 0; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, .22); overflow: hidden; pointer-events: none; }
+.seek-buf { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(255, 255, 255, .35); }
+.seek-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+input[type=range] { -webkit-appearance: none; appearance: none; background: transparent; margin: 0; width: 100%; height: 22px; cursor: pointer; position: relative; }
+input[type=range]::-webkit-slider-runnable-track { height: 5px; background: transparent; }
+input[type=range]::-moz-range-track { height: 5px; background: transparent; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 15px; height: 15px; margin-top: -5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px rgba(255, 138, 61, .45); }
+input[type=range]::-moz-range-thumb { width: 15px; height: 15px; border: 0; border-radius: 50%; background: #fff; }
+.ctrl-row { display: flex; align-items: center; gap: 4px; }
+.cbtn { background: none; border: 0; color: #fff; min-width: 40px; height: 40px; border-radius: 8px; font-size: 18px; display: grid; place-items: center; padding: 0 6px; }
+.cbtn:hover { background: rgba(255, 255, 255, .14); }
+.time { font-size: 13px; font-variant-numeric: tabular-nums; margin: 0 8px; white-space: nowrap; }
+.vol { display: flex; align-items: center; }
+.vol input { width: 80px; }
+.speed { background: none; border: 0; color: #fff; font-weight: 700; font-size: 13px; min-width: 46px; height: 40px; border-radius: 8px; }
+.speed:hover { background: rgba(255, 255, 255, .14); }
+.menu { position: absolute; right: 12px; bottom: 62px; background: rgba(20, 18, 26, .97); border: 1px solid var(--line); border-radius: 12px; padding: 6px; display: none; min-width: 120px; box-shadow: var(--shadow); z-index: 5; }
+.menu.open { display: block; }
+.menu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: #fff; padding: 9px 12px; border-radius: 8px; }
+.menu button:hover { background: rgba(255, 255, 255, .1); }
+.menu button.on { color: var(--accent); font-weight: 700; }
+.spacer { flex: 1; }
+.vtitle { font-size: clamp(19px, 2.6vw, 26px); margin: 18px 0 8px; line-height: 1.25; }
+.vmeta { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; color: var(--muted); }
+.vactions { display: flex; gap: 10px; margin: 14px 0; flex-wrap: wrap; }
+.vdesc { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.related h2 { font-size: 17px; margin: 0 0 12px; }
+.related-list { display: grid; gap: 14px; }
+.rel { display: grid; grid-template-columns: 150px 1fr; gap: 12px; }
+.rel .thumb { border-radius: 10px; }
+.rel h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* ---- admin ---- */
+.login-shell { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+.login-card { width: min(420px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 20px; padding: 30px 26px; box-shadow: var(--shadow); }
+.login-card .logo { justify-content: center; margin-bottom: 4px; }
+.login-card h1 { font-size: 19px; text-align: center; margin: 6px 0 20px; color: var(--muted); font-weight: 500; }
+.admin-shell { display: grid; grid-template-columns: 230px 1fr; min-height: 100vh; }
+.side { background: var(--bg-2); border-right: 1px solid var(--line); padding: 18px 14px; display: flex; flex-direction: column; gap: 6px; position: sticky; top: 0; height: 100vh; }
+.side .logo { padding: 4px 8px 16px; }
+.side button.tab { text-align: left; background: none; border: 0; padding: 11px 12px; border-radius: 10px; color: var(--muted); font-weight: 600; }
+.side button.tab:hover { background: var(--panel); color: var(--text); }
+.side button.tab.active { background: var(--panel-2); color: var(--text); box-shadow: inset 3px 0 var(--accent); }
+.side .who { margin-top: auto; font-size: 12.5px; color: var(--muted); padding: 10px 8px; overflow-wrap: anywhere; }
+.main { padding: 26px 28px 60px; min-width: 0; }
+.main h1 { margin: 0 0 18px; font-size: 24px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 26px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+.stat small { color: var(--muted); display: block; margin-bottom: 6px; }
+.stat strong { font-size: 26px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; margin-bottom: 20px; }
+.panel h2 { margin: 0 0 12px; font-size: 17px; }
+.tbl { width: 100%; border-collapse: collapse; }
+.tbl th { text-align: left; color: var(--muted); font-size: 12.5px; font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.tbl td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.tbl tr:last-child td { border-bottom: 0; }
+.vrow { display: grid; grid-template-columns: 120px 1fr auto; gap: 14px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.vrow:last-child { border-bottom: 0; }
+.vrow .thumb { border-radius: 8px; }
+.vrow h3 { margin: 0 0 4px; font-size: 15px; overflow-wrap: anywhere; }
+.vrow .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.badge { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; font-weight: 700; }
+.badge.pub { background: rgba(61, 220, 151, .14); color: var(--ok); }
+.badge.draft { background: rgba(255, 200, 87, .14); color: var(--warn); }
+.toolbar { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.toolbar .input { width: auto; flex: 1; min-width: 150px; }
+.drop { border: 2px dashed var(--line); border-radius: var(--radius); padding: 26px; text-align: center; color: var(--muted); }
+.drop.drag { border-color: var(--accent); background: rgba(255, 138, 61, .06); }
+.progress { height: 12px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin: 10px 0 6px; }
+.progress > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .25s; }
+.progress.done > div { background: var(--ok); }
+.up-line { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 13px; flex-wrap: wrap; }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.thumb-prev { width: 220px; max-width: 100%; aspect-ratio: 16/9; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: var(--bg-2); display: grid; place-items: center; color: var(--muted); font-size: 12px; }
+.thumb-prev img { width: 100%; height: 100%; object-fit: cover; }
+.modal { position: fixed; inset: 0; background: rgba(0, 0, 0, .7); z-index: 200; display: grid; place-items: center; padding: 14px; overflow-y: auto; }
+.modal-card { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; width: min(680px, 100%); max-height: calc(100vh - 28px); overflow-y: auto; padding: 22px; box-shadow: var(--shadow); }
+.modal-card h2 { margin: 0 0 14px; }
+.modal-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; }
+.kv { display: grid; grid-template-columns: 130px 1fr; gap: 6px 12px; font-size: 14px; margin-bottom: 14px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.menu-btn { display: none; }
+
+@media (max-width: 960px) {
+  .watch-layout { grid-template-columns: 1fr; }
+  .related-list { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+  .rel { grid-template-columns: 130px 1fr; }
+}
+@media (max-width: 800px) {
+  .admin-shell { grid-template-columns: 1fr; }
+  .side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 10px; }
+  .side .logo { padding: 0 8px 0 0; }
+  .side .who { display: none; }
+  .side .spacer { display: none; }
+  .main { padding: 18px 14px 60px; }
+  .vrow { grid-template-columns: 96px 1fr; }
+  .vrow .acts { grid-column: 1 / -1; justify-content: flex-start; }
+  .row2 { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .nav { height: auto; padding: 10px 0; flex-wrap: wrap; gap: 10px; }
+  .search { order: 3; max-width: none; flex-basis: 100%; }
+  .nav-links { display: none; }
+  .nav .grow { display: none; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 16px 10px; }
+  .vol input { display: none; }
+  .ctrl-row { gap: 0; }
+  .time { margin: 0 4px; font-size: 12px; }
+  .cbtn { min-width: 38px; }
+  .kv { grid-template-columns: 100px 1fr; }
+}
+</style>
+</head>
+<body>
+<div id="cfg-banner" class="banner-error hidden"><strong>Firebase is not configured.</strong> Edit the CONFIG block in this file.</div>
+<!-- ================= ADMIN ================= -->
+<div id="boot" class="login-shell hidden"><div class="state" style="border:0">Loading…</div></div>
+<div id="login" class="login-shell hidden">
+  <form class="login-card" id="login-form" autocomplete="on">
+    <a class="logo" href="index.html" id="login-logo"></a>
+    <h1>Admin sign in</h1>
+    <div class="field"><label for="email">Email</label><input class="input" id="email" type="email" autocomplete="username" required></div>
+    <div class="field"><label for="password">Password</label><input class="input" id="password" type="password" autocomplete="current-password" required></div>
+    <p class="err" id="login-err" role="alert"></p>
+    <button class="btn primary" id="login-btn" style="width:100%" type="submit">Sign in</button>
+  </form>
+</div>
+
+<div id="app" class="admin-shell hidden">
+  <aside class="side">
+    <a class="logo" href="admin.html" id="side-logo"></a>
+    <button class="tab active" data-tab="dashboard">Dashboard</button>
+    <button class="tab" data-tab="upload">Upload video</button>
+    <button class="tab" data-tab="videos">Manage videos</button>
+    <a class="tab btn small" href="index.html" style="margin-top:6px">View public site ↗</a>
+    <span class="spacer"></span>
+    <div class="who" id="who"></div>
+    <button class="btn small" id="logout">Sign out</button>
+  </aside>
+  <main class="main">
+    <section id="tab-dashboard"><h1>Dashboard</h1><div class="stats" id="stats"></div><div class="panel"><h2>Recent uploads</h2><div id="recent"></div></div></section>
+
+    <section id="tab-upload" class="hidden">
+      <h1>Upload video</h1>
+      <div class="panel" id="up-help"><h2>Kaise upload karein</h2>
+        <ol style="margin:0;padding-left:20px;color:var(--muted);line-height:1.8">
+          <li><strong style="color:var(--text)">Select video file</strong> dabao (ya file yahan drag karo). MP4 sabse best hai, max 3 GB.</li>
+          <li>Title, category aur visibility chuno. Thumbnail apne aap banta hai.</li>
+          <li><strong style="color:var(--text)">Start upload</strong> dabao. Jab tak <strong style="color:var(--ok)">Upload confirmed ✔</strong> na dikhe, tab band mat karo.</li>
+          <li>Video Firebase mein permanent save hoti hai. <strong style="color:var(--text)">Manage videos</strong> mein dikhegi, Published hone par home page par.</li>
+        </ol></div>
+      <div class="panel"><div id="drop" class="drop">
+        <p><strong>Choose a video</strong> (MP4, WebM, OGG, MOV · up to 3 GB)</p>
+        <button class="btn primary" id="pick" type="button">Select video file</button>
+        <input type="file" id="file" accept="video/mp4,video/webm,video/ogg,video/quicktime,video/x-m4v,.mp4,.m4v,.mov,.webm,.ogv,.ogg" class="hidden">
+        <p class="hint" id="file-info" style="margin-top:12px"></p></div></div>
+      <form class="panel hidden" id="up-form">
+        <h2>Details</h2>
+        <div class="field"><label for="up-title">Title *</label><input class="input" id="up-title" maxlength="150" required></div>
+        <div class="field"><label for="up-desc">Description</label><textarea class="input" id="up-desc" maxlength="5000"></textarea></div>
+        <div class="row2">
+          <div class="field"><label for="up-cat">Category</label><select class="input" id="up-cat"></select></div>
+          <div class="field"><label for="up-pub">Visibility after upload</label><select class="input" id="up-pub"><option value="true">Publish immediately</option><option value="false">Keep unpublished (draft)</option></select></div>
+        </div>
+        <div class="field hidden" id="manual-dur-box"><label>Video length (browser could not read it — enter manually)</label>
+          <div class="row2"><input class="input" id="dur-h" type="number" min="0" max="23" placeholder="Hours"><input class="input" id="dur-m" type="number" min="0" max="59" placeholder="Minutes"></div></div>
+        <div class="field"><label>Thumbnail</label>
+          <div class="thumb-prev" id="up-thumb-prev">No thumbnail yet</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+            <button class="btn small" type="button" id="up-thumb-auto">Generate from video</button>
+            <button class="btn small" type="button" id="up-thumb-pick">Upload image…</button>
+            <input type="file" id="up-thumb-file" accept="image/jpeg,image/png,image/webp" class="hidden"></div>
+          <span class="hint">JPEG, PNG or WebP, up to 5 MB.</span></div>
+        <div id="up-progress" class="hidden">
+          <div class="up-line"><strong id="up-status">Preparing…</strong><span id="up-pct">0%</span></div>
+          <div class="progress" id="up-bar"><div></div></div>
+          <div class="up-line"><span id="up-bytes"></span><span id="up-speed"></span></div>
+          <p class="err" id="up-err" role="alert"></p></div>
+        <div class="modal-actions" style="justify-content:flex-start">
+          <button class="btn primary" type="submit" id="up-start">Start upload</button>
+          <button class="btn hidden" type="button" id="up-pause">Pause</button>
+          <button class="btn hidden" type="button" id="up-resume">Resume</button>
+          <button class="btn hidden" type="button" id="up-retry">Retry</button>
+          <button class="btn hidden" type="button" id="up-confirm">Retry confirmation</button>
+          <button class="btn danger hidden" type="button" id="up-cancel">Cancel upload</button>
+          <button class="btn hidden" type="button" id="up-another">Upload another</button>
+        </div>
+        <p class="hint">Keep this tab open and the screen awake until the upload is confirmed. If the connection drops press <em>Retry</em>.</p>
+      </form>
+    </section>
+
+    <section id="tab-videos" class="hidden">
+      <h1>Manage videos</h1>
+      <div class="toolbar">
+        <input class="input" id="v-search" type="search" placeholder="Search by title…">
+        <select class="input" id="v-filter"><option value="all">All</option><option value="pub">Published</option><option value="draft">Unpublished</option></select>
+        <select class="input" id="v-sort"><option value="desc">Newest first</option><option value="asc">Oldest first</option></select>
+      </div>
+      <div class="panel"><div id="v-list"></div></div>
+      <div class="pager"><button class="btn" id="v-prev">← Previous</button><span id="v-page"></span><button class="btn" id="v-next">Next →</button></div>
+    </section>
+  </main>
+</div>
+<div class="modal hidden" id="modal" role="dialog" aria-modal="true"><div class="modal-card" id="modal-card"></div></div>
+
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js';
+import { getFirestore, collection, doc, query, where, orderBy, limit, startAfter, getDocs, getDoc, setDoc, updateDoc, deleteDoc, increment, serverTimestamp, getCountFromServer, getAggregateFromServer, sum, count } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, setPersistence, browserSessionPersistence } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
+import { getStorage, ref as sref, uploadBytes, uploadBytesResumable, getDownloadURL, getMetadata, deleteObject } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-storage.js';
+
+// ============================== CONFIG ==============================
+const firebaseConfig = {
+  apiKey: 'AIzaSyC9tgd7aht-Wb9uP3ezYGLSx8xJVpmYhAY',
+  authDomain: 'video-save-2b906.firebaseapp.com',
+  projectId: 'video-save-2b906',
+  storageBucket: 'video-save-2b906.firebasestorage.app',
+  messagingSenderId: '425611498938',
+  appId: '1:425611498938:web:1f2d669e107b9ca60df983',
+};
+const ADMIN_EMAIL = 'amankumaryt1010@gmail.com'; // UI hint only. Real enforcement = Firebase rules.
+const CATEGORIES = ['General', 'Promos', 'Tutorials', 'Business', 'Events', 'Entertainment', 'Education', 'Other'];
+const PAGE_SIZE = 20;
+const MAX_VIDEO_BYTES = 3 * 1024 * 1024 * 1024;
+const MAX_THUMB_BYTES = 5 * 1024 * 1024;
+// ====================================================================
+
+const isConfigured = !firebaseConfig.apiKey.startsWith('YOUR_');
+let app, db, auth, storage;
+if (isConfigured) { app = initializeApp(firebaseConfig); db = getFirestore(app); auth = getAuth(app); storage = getStorage(app); }
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const show = (id, on = true) => $('#' + id).classList.toggle('hidden', !on);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const linkify = (s) => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener" style="color:var(--accent)">open link</a>');
+
+function fmtDuration(sec) { sec = Math.max(0, Math.floor(Number(sec) || 0)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0'); }
+function fmtSize(b) { b = Number(b) || 0; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return (i ? b.toFixed(b >= 100 ? 0 : b >= 10 ? 1 : 2) : b) + ' ' + u[i]; }
+const toDate = (t) => (t && t.toDate ? t.toDate() : t ? new Date(t) : null);
+function fmtDate(t, time) { const d = toDate(t); if (!d || isNaN(d)) return '—'; return d.toLocaleString(undefined, time ? { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short', year: 'numeric' }); }
+function timeAgo(t) { const d = toDate(t); if (!d || isNaN(d)) return ''; const s = Math.floor((Date.now() - d) / 1000); if (s < 60) return 'just now'; for (const [n, v] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (s >= v) { const c = Math.floor(s / v); return `${c} ${n}${c > 1 ? 's' : ''} ago`; } return 'just now'; }
+const words = (q) => String(q || '').toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+function searchTokens(title) { const set = new Set(); for (const w of words(title).slice(0, 25)) { const ch = Array.from(w); for (let i = 1; i <= Math.min(ch.length, 15); i++) set.add(ch.slice(0, i).join('')); } return Array.from(set).slice(0, 400); }
+function parseQuery(q) { const w = words(q); return { primary: w.length ? Array.from(w[0]).slice(0, 15).join('') : '', rest: w.slice(1) }; }
+const matchesRest = (title, rest) => rest.every((w) => String(title).toLowerCase().includes(w));
+const debounce = (fn, ms = 400) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+function errMsg(e) { const c = e && e.code ? String(e.code) : ''; if (c.includes('permission-denied')) return 'Permission denied.'; if (c.includes('unavailable') || c.includes('network')) return 'Network problem. Check your connection and retry.'; return (e && e.message) || 'Something went wrong.'; }
+function toast(msg, type = 'info') {
+  let box = $('#toasts'); if (!box) { box = document.createElement('div'); box.id = 'toasts'; document.body.appendChild(box); }
+  const el = document.createElement('div'); el.className = 'toast ' + type; el.textContent = msg; box.appendChild(el);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, 4200);
+}
+const LOGO = `<svg viewBox="0 0 40 40" width="34" height="34" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffb347"/><stop offset="1" stop-color="#ff5e62"/></linearGradient></defs><rect x="2" y="2" width="36" height="36" rx="11" fill="url(#lg)"/><path d="M15 12.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L16.5 11.64A1 1 0 0 0 15 12.5z" fill="#14100c"/></svg>`;
+const setHtml = (id, h) => { const e = document.getElementById(id); if (e) e.innerHTML = h; };
+setHtml('logo-link', `${LOGO}<span>Aman <b>Video Cloud</b></span>`); setHtml('login-logo', `${LOGO}<span>Aman <b>Video Cloud</b></span>`); setHtml('side-logo', `${LOGO}<span>Admin</span>`);
+const yr = document.getElementById('year'); if (yr) yr.textContent = new Date().getFullYear();
+const SITE_URL = location.origin + location.pathname.replace(/[^/]*$/, '');
+
+function card(id, v) {
+  const th = v.thumbnailUrl ? `<img src="${esc(v.thumbnailUrl)}" alt="" loading="lazy" decoding="async" width="320" height="180">` : '<div class="thumb-ph">▶</div>';
+  return `<a class="card" href="#/watch/${id}"><div class="thumb">${th}<span class="dur">${fmtDuration(v.duration)}</span></div><div class="card-body"><h3 title="${esc(v.title)}">${esc(v.title)}</h3><p class="meta"><span class="chip-sm">${esc(v.category || 'General')}</span><span>${Number(v.viewCount || 0).toLocaleString()} views</span><span>${timeAgo(v.createdAt)}</span></p></div></a>`;
+}
+const skeletons = (n) => Array.from({ length: n }, () => '<div class="skeleton"></div>').join('');
+
+// ================================== ADMIN AUTH ==================================
+let adminOk = false, adminInit = false;
+function adminEnter() {
+  if (!isConfigured) { show('cfg-banner'); show('login'); return; }
+  if (!adminInit) { adminInit = true; show('boot'); setPersistence(auth, browserSessionPersistence).catch(() => {}); onAuthStateChanged(auth, onAuth); }
+  else if (adminOk) { show('app'); show('login', false); adminTab(); } else if (auth.currentUser) { show('boot'); } else { show('login'); }
+}
+async function verifyAdmin(user) {
+  // Real check: this query is only allowed by the Firestore rules for the admin account.
+  await getCountFromServer(query(collection(db, 'videos'), where('published', '==', false)));
+  if (user.email.toLowerCase() !== ADMIN_EMAIL.toLowerCase()) throw Object.assign(new Error('x'), { code: 'permission-denied' });
+}
+async function onAuth(user) {
+  if (!user) { adminOk = false; show('boot', false); show('app', false); show('login'); return; }
+  try { await verifyAdmin(user); adminOk = true; $('#who').textContent = user.email; await loadStats(); show('boot', false); show('login', false); show('app'); adminTab(); }
+  catch (e) {
+    const denied = String(e.code).includes('permission-denied'); adminOk = false; await signOut(auth).catch(() => {});
+    show('boot', false); show('app', false); show('login'); $('#login-err').innerHTML = denied ? 'This account is not authorized.' : linkify(errMsg(e));
+  }
+}
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault(); const b = $('#login-btn'), er = $('#login-err'); er.textContent = ''; b.disabled = true; b.textContent = 'Signing in…';
+  try { await signInWithEmailAndPassword(auth, $('#email').value.trim(), $('#password').value); }
+  catch (ex) { const c = ex.code || ''; er.textContent = c.includes('network') ? 'Network problem. Please retry.' : c.includes('too-many') ? 'Too many attempts. Wait a while and retry.' : 'Incorrect email or password.'; }
+  finally { b.disabled = false; b.textContent = 'Sign in'; $('#password').value = ''; }
+});
+$('#logout').addEventListener('click', async () => {
+  if (U.active && !confirm('An upload is in progress. Sign out and stop it?')) return;
+  if (U.task) { try { U.task.cancel(); } catch (_) {} }
+  await signOut(auth); adminOk = false; location.href = 'admin.html';
+});
+function adminErr(e) { console.error(e); if (String(e && e.code).includes('permission-denied')) { toast('Not authorized or session expired. Sign in again.', 'error'); signOut(auth).then(() => location.reload()); return; } toast(errMsg(e).slice(0, 220), 'error'); }
+function adminTab() { const m = location.hash.match(/^#\/?(upload|videos)/); if (m) openTab(m[1]); }
+function openTab(n) { $$('.tab[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === n)); ['dashboard', 'upload', 'videos'].forEach((t) => show('tab-' + t, t === n)); if (n === 'dashboard') loadStats().catch(adminErr); if (n === 'videos') resetList(); }
+$$('.tab[data-tab]').forEach((b) => b.addEventListener('click', () => openTab(b.dataset.tab)));
+
+async function loadStats() {
+  const col = collection(db, 'videos');
+  const [tot, pub, agg, rec] = await Promise.all([
+    getCountFromServer(col), getCountFromServer(query(col, where('published', '==', true))),
+    getAggregateFromServer(col, { bytes: sum('fileSize'), views: sum('viewCount') }),
+    getDocs(query(col, orderBy('createdAt', 'desc'), limit(5))),
+  ]);
+  const t = tot.data().count, p = pub.data().count;
+  $('#stats').innerHTML = [['Total videos', t.toLocaleString()], ['Storage used', fmtSize(agg.data().bytes || 0)], ['Published', p.toLocaleString()], ['Unpublished', (t - p).toLocaleString()], ['Total views', (agg.data().views || 0).toLocaleString()]].map(([k, v]) => `<div class="stat"><small>${k}</small><strong>${v}</strong></div>`).join('');
+  $('#recent').innerHTML = rec.empty ? '<p class="hint">No videos uploaded yet.</p>' : `<table class="tbl"><thead><tr><th>Title</th><th>Size</th><th>Status</th><th>Uploaded</th></tr></thead><tbody>${rec.docs.map((d) => { const v = d.data(); return `<tr><td>${esc(v.title)}</td><td>${fmtSize(v.fileSize)}</td><td><span class="badge ${v.published ? 'pub' : 'draft'}">${v.published ? 'Published' : 'Draft'}</span></td><td>${timeAgo(v.createdAt)}</td></tr>`; }).join('')}</tbody></table>`;
+}
+
+// ================================== UPLOAD ==================================
+const MIME_BY_EXT = { mp4: 'video/mp4', m4v: 'video/x-m4v', mov: 'video/quicktime', webm: 'video/webm', ogv: 'video/ogg', ogg: 'video/ogg' };
+const IMG_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const U = { file: null, id: null, ext: '', mime: '', duration: 0, thumb: null, thumbPath: '', thumbUrl: '', task: null, active: false, wake: null, lastLoaded: 0, lastT: 0, videoPath: '', url: '' };
+$('#up-cat').innerHTML = CATEGORIES.map((c) => `<option>${esc(c)}</option>`).join('');
+$('#pick').onclick = () => $('#file').click();
+const drop = $('#drop');
+['dragenter', 'dragover'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add('drag'); }));
+['dragleave', 'drop'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.remove('drag'); }));
+drop.addEventListener('drop', (e) => { if (e.dataTransfer.files[0]) onFile(e.dataTransfer.files[0]); });
+$('#file').addEventListener('change', (e) => { if (e.target.files[0]) onFile(e.target.files[0]); });
+const setThumbPrev = (b) => { const bx = $('#up-thumb-prev'); if (!b) bx.textContent = 'No thumbnail yet'; else bx.innerHTML = `<img alt="Thumbnail preview" src="${URL.createObjectURL(b)}">`; };
+function probe(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file), v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'metadata'; let done = false;
+    const fin = (r) => { if (done) return; done = true; URL.revokeObjectURL(url); v.removeAttribute('src'); v.load(); resolve(r); };
+    const tm = setTimeout(() => fin({ duration: isFinite(v.duration) ? v.duration : 0, thumb: null }), 20000);
+    v.onerror = () => { clearTimeout(tm); fin({ duration: 0, thumb: null }); };
+    v.onloadedmetadata = () => { const d = isFinite(v.duration) ? v.duration : 0; if (!d) { clearTimeout(tm); fin({ duration: 0, thumb: null }); return; } v.currentTime = Math.min(Math.max(d * 0.1, 0.5), Math.max(d - 0.2, 0)); };
+    v.onseeked = () => { clearTimeout(tm); try { const w = Math.min(640, v.videoWidth || 640), h = Math.round(w * ((v.videoHeight || 360) / (v.videoWidth || 640))), c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(v, 0, 0, w, h); c.toBlob((b) => fin({ duration: v.duration, thumb: b }), 'image/jpeg', 0.82); } catch (e) { fin({ duration: v.duration, thumb: null }); } };
+    v.src = url;
+  });
+}
+async function onFile(file) {
+  if (U.active) { toast('An upload is already in progress.', 'error'); return; }
+  const ext = (file.name.split('.').pop() || '').toLowerCase(), byExt = MIME_BY_EXT[ext]; const generic = !file.type || file.type === 'application/octet-stream';
+  const mime = generic ? byExt : file.type, info = $('#file-info');
+  if (!byExt || !Object.values(MIME_BY_EXT).includes(mime)) { info.textContent = 'Unsupported file type. Use MP4, M4V, MOV, WebM or OGG.'; toast('Unsupported file type.', 'error'); return; }
+  if (file.size <= 0) { info.textContent = 'This file is empty.'; return; }
+  if (file.size > MAX_VIDEO_BYTES) { info.textContent = `File is ${fmtSize(file.size)}. Maximum is 3 GB.`; toast('File is larger than 3 GB.', 'error'); return; }
+  Object.assign(U, { file, ext, mime, id: null, duration: 0, thumb: null, thumbPath: '', thumbUrl: '', task: null, url: '' });
+  info.textContent = `${file.name} · ${fmtSize(file.size)} · reading video…`; resetUp(); show('up-form');
+  $('#up-title').value = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 150);
+  const p = await probe(file); if (U.file !== file) return;
+  U.duration = p.duration; U.thumb = p.thumb; setThumbPrev(p.thumb); show('manual-dur-box', !p.duration);
+  info.textContent = `${file.name} · ${fmtSize(file.size)}${p.duration ? ' · ' + fmtDuration(p.duration) : ' · length could not be read'}`;
+  if (!p.thumb) toast('Could not auto-generate a thumbnail. You can upload an image instead.');
+}
+$('#up-thumb-auto').onclick = async () => { if (!U.file) return; const p = await probe(U.file); if (p.thumb) { U.thumb = p.thumb; setThumbPrev(p.thumb); } else toast('This browser cannot decode a frame. Upload an image instead.', 'error'); };
+$('#up-thumb-pick').onclick = () => $('#up-thumb-file').click();
+$('#up-thumb-file').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (!IMG_EXT[f.type]) { toast('Thumbnail must be JPEG, PNG or WebP.', 'error'); return; } if (f.size > MAX_THUMB_BYTES) { toast('Thumbnail must be 5 MB or smaller.', 'error'); return; } U.thumb = f; U.thumbPath = ''; setThumbPrev(f); };
+function lock(l) { ['up-title', 'up-desc', 'up-cat', 'up-pub', 'dur-h', 'dur-m', 'up-thumb-auto', 'up-thumb-pick'].forEach((i) => ($('#' + i).disabled = l)); }
+function resetUp() { show('up-progress', false); ['up-pause', 'up-resume', 'up-retry', 'up-confirm', 'up-cancel', 'up-another'].forEach((i) => show(i, false)); show('up-start'); $('#up-err').textContent = ''; $('#up-bar').classList.remove('done'); $('#up-bar > div').style.width = '0%'; $('#up-pct').textContent = '0%'; lock(false); }
+function status(t, p) { $('#up-status').textContent = t; if (p !== undefined) { $('#up-pct').textContent = p.toFixed(p < 10 ? 1 : 0) + '%'; $('#up-bar > div').style.width = p + '%'; } }
+const beforeUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
+async function wakeOn() { try { if (navigator.wakeLock) U.wake = await navigator.wakeLock.request('screen'); } catch (_) {} }
+function setActive(on) { U.active = on; if (on) { addEventListener('beforeunload', beforeUnload); wakeOn(); } else { removeEventListener('beforeunload', beforeUnload); try { U.wake && U.wake.release(); } catch (_) {} U.wake = null; } }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && U.active) wakeOn(); });
+const getDur = () => U.duration > 0 ? U.duration : Number($('#dur-h').value || 0) * 3600 + Number($('#dur-m').value || 0) * 60;
+$('#up-form').addEventListener('submit', async (e) => {
+  e.preventDefault(); if (!U.file || U.active) return;
+  const title = $('#up-title').value.trim(); if (!title) { toast('Please enter a title.', 'error'); return; }
+  const d = getDur(); if (!(d > 0)) { toast('Enter the video length (hours / minutes).', 'error'); return; }
+  U.duration = U.duration || d; if (!U.id) U.id = doc(collection(db, 'videos')).id;
+  setActive(true); lock(true); show('up-start', false); show('up-progress'); $('#up-err').textContent = ''; show('up-cancel');
+  try {
+    if (U.thumb && !U.thumbPath) {
+      status('Uploading thumbnail…', 0);
+      const type = IMG_EXT[U.thumb.type] ? U.thumb.type : 'image/jpeg', path = `thumbnails/${U.id}/thumb.${IMG_EXT[type]}`, r = sref(storage, path);
+      await uploadBytes(r, U.thumb, { contentType: type, cacheControl: 'public,max-age=31536000' });
+      U.thumbUrl = await getDownloadURL(r); U.thumbPath = path;
+    }
+    await startUpload();
+  } catch (err) { upErr(err); }
+});
+function startUpload() {
+  return new Promise((resolve, reject) => {
+    U.videoPath = `videos/${U.id}/video.${U.ext}`;
+    const task = uploadBytesResumable(sref(storage, U.videoPath), U.file, { contentType: U.mime, cacheControl: 'public,max-age=31536000' });
+    U.task = task; U.lastLoaded = 0; U.lastT = Date.now(); show('up-pause'); show('up-resume', false); show('up-retry', false);
+    task.on('state_changed', (s) => {
+      const pct = (s.bytesTransferred / s.totalBytes) * 100, n = Date.now();
+      if (n - U.lastT > 1000) { const sp = (s.bytesTransferred - U.lastLoaded) / ((n - U.lastT) / 1000); $('#up-speed').textContent = sp > 0 ? fmtSize(sp) + '/s' : ''; U.lastLoaded = s.bytesTransferred; U.lastT = n; }
+      $('#up-bytes').textContent = `${fmtSize(s.bytesTransferred)} of ${fmtSize(s.totalBytes)}`; status(s.state === 'paused' ? 'Paused' : 'Uploading video…', pct);
+    }, (err) => reject(err), async () => { show('up-pause', false); show('up-resume', false); try { await confirmUp(); resolve(); } catch (e) { reject(Object.assign(e, { stage: 'confirm' })); } });
+  });
+}
+// Success is shown ONLY after the object is verified in Storage AND the Firestore record is written.
+async function confirmUp() {
+  status('Verifying upload…', 100); show('up-confirm', false);
+  const r = sref(storage, U.videoPath), meta = await getMetadata(r);
+  if (Number(meta.size) !== U.file.size) throw new Error(`Stored size (${meta.size}) does not match the file (${U.file.size}). Please retry the upload.`);
+  U.url = U.url || await getDownloadURL(r);
+  const title = $('#up-title').value.trim();
+  await setDoc(doc(db, 'videos', U.id), {
+    title, description: $('#up-desc').value.trim(), thumbnailUrl: U.thumbUrl || '', thumbnailPath: U.thumbPath || '', storagePath: U.videoPath, downloadUrl: U.url,
+    category: $('#up-cat').value, duration: U.duration, fileSize: U.file.size, mimeType: U.mime, published: $('#up-pub').value === 'true', viewCount: 0,
+    searchTokens: searchTokens(title), createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+  status(`Upload confirmed ✔ (${fmtSize(meta.size)} stored)`, 100); $('#up-bar').classList.add('done'); setActive(false); U.task = null;
+  ['up-cancel', 'up-pause', 'up-resume', 'up-retry', 'up-confirm'].forEach((i) => show(i, false)); show('up-another'); toast('Video uploaded and confirmed.', 'ok');
+}
+function upErr(err) {
+  console.error(err); const c = err && err.code ? String(err.code) : ''; if (c === 'storage/canceled') return;
+  setActive(false); show('up-pause', false); show('up-resume', false); show('up-cancel');
+  const msg = c === 'storage/unauthorized' ? 'Not allowed. Check you are signed in as admin, the Storage rules are published, and file type/size are valid.' : c.includes('permission-denied') ? 'Database rules rejected the record.' : c === 'storage/retry-limit-exceeded' || c.includes('network') ? 'Connection lost.' : errMsg(err);
+  status('Upload not completed'); $('#up-err').textContent = msg + (err.stage === 'confirm' ? ' The file is uploaded but not yet confirmed.' : ' You can retry safely.');
+  show(err.stage === 'confirm' ? 'up-confirm' : 'up-retry');
+}
+$('#up-pause').onclick = () => { if (U.task && U.task.pause()) { show('up-pause', false); show('up-resume'); } };
+$('#up-resume').onclick = () => { if (U.task && U.task.resume()) { show('up-resume', false); show('up-pause'); } };
+$('#up-retry').onclick = async () => { setActive(true); $('#up-err').textContent = ''; show('up-retry', false); try { await startUpload(); } catch (e) { upErr(e); } };
+$('#up-confirm').onclick = async () => { setActive(true); $('#up-err').textContent = ''; show('up-confirm', false); try { await confirmUp(); } catch (e) { upErr(Object.assign(e, { stage: 'confirm' })); } };
+$('#up-cancel').onclick = async () => {
+  if (!confirm('Cancel this upload and discard the uploaded data?')) return;
+  if (U.task) { try { U.task.cancel(); } catch (_) {} } setActive(false);
+  const del = [U.videoPath && sref(storage, U.videoPath), U.thumbPath && sref(storage, U.thumbPath)].filter(Boolean);
+  await Promise.all(del.map((r) => deleteObject(r).catch(() => {})));
+  U.id = null; U.thumbPath = ''; U.thumbUrl = ''; U.task = null; U.url = ''; resetUp(); toast('Upload cancelled.');
+};
+$('#up-another').onclick = () => { Object.assign(U, { file: null, id: null, thumb: null, thumbPath: '', thumbUrl: '', task: null, duration: 0, url: '' }); resetUp(); $('#up-form').reset(); show('up-form', false); $('#file-info').textContent = ''; setThumbPrev(null); $('#file').value = ''; };
+
+// ================================== MANAGE ==================================
+const L = { page: 0, cursors: [null], hasNext: false, token: 0 }; let rows = new Map();
+function lCons() { const c = [], f = $('#v-filter').value; if (f === 'pub') c.push(where('published', '==', true)); if (f === 'draft') c.push(where('published', '==', false)); const { primary } = parseQuery($('#v-search').value); if (primary) c.push(where('searchTokens', 'array-contains', primary)); c.push(orderBy('createdAt', $('#v-sort').value)); return c; }
+function resetList() { L.page = 0; L.cursors = [null]; loadList(); }
+async function loadList() {
+  const my = ++L.token, box = $('#v-list'); box.innerHTML = '<div class="skeleton" style="aspect-ratio:16/3"></div>';
+  try {
+    const cons = lCons(); if (L.cursors[L.page]) cons.push(startAfter(L.cursors[L.page])); cons.push(limit(PAGE_SIZE + 1));
+    const s = await getDocs(query(collection(db, 'videos'), ...cons)); if (my !== L.token) return;
+    L.hasNext = s.docs.length > PAGE_SIZE; const docs = s.docs.slice(0, PAGE_SIZE); if (L.hasNext) L.cursors[L.page + 1] = docs[docs.length - 1];
+    const { rest } = parseQuery($('#v-search').value), shown = docs.filter((d) => matchesRest(d.data().title, rest)); rows = new Map(shown.map((d) => [d.id, d.data()]));
+    box.innerHTML = shown.length ? shown.map((d) => rowHtml(d.id, d.data())).join('') : '<div class="state" style="border:0"><h3>No videos found</h3></div>';
+    $('#v-prev').disabled = L.page === 0; $('#v-next').disabled = !L.hasNext; $('#v-page').textContent = `Page ${L.page + 1}`;
+  } catch (e) { if (my !== L.token) return; box.innerHTML = `<div class="state" style="border:0"><h3>Could not load videos</h3><p>${linkify(errMsg(e))}</p></div>`; }
+}
+function rowHtml(id, v) {
+  const th = v.thumbnailUrl ? `<img src="${esc(v.thumbnailUrl)}" alt="" loading="lazy" decoding="async">` : '<div class="thumb-ph">▶</div>';
+  return `<div class="vrow" data-id="${id}"><div class="thumb">${th}<span class="dur">${fmtDuration(v.duration)}</span></div><div><h3>${esc(v.title)}</h3><p class="meta"><span class="badge ${v.published ? 'pub' : 'draft'}">${v.published ? 'Published' : 'Unpublished'}</span><span>${esc(v.category)}</span><span>${fmtSize(v.fileSize)}</span><span>${Number(v.viewCount || 0).toLocaleString()} views</span><span>${fmtDate(v.createdAt)}</span></p></div><div class="acts"><button class="btn small" data-act="edit">Details / Edit</button><button class="btn small" data-act="toggle">${v.published ? 'Unpublish' : 'Publish'}</button><button class="btn small danger" data-act="delete">Delete</button></div></div>`;
+}
+async function patch(id, fields) { await updateDoc(doc(db, 'videos', id), { ...fields, updatedAt: serverTimestamp() }); }
+$('#v-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act]'); if (!b) return; const id = b.closest('.vrow').dataset.id, v = rows.get(id); if (!v) return;
+  if (b.dataset.act === 'edit') openModal(id, v);
+  if (b.dataset.act === 'toggle') { b.disabled = true; try { await patch(id, { published: !v.published }); toast(v.published ? 'Video unpublished.' : 'Video published.', 'ok'); loadList(); } catch (x) { adminErr(x); b.disabled = false; } }
+  if (b.dataset.act === 'delete') delFlow(id, v);
+});
+async function delFlow(id, v) {
+  if (!confirm(`Permanently delete “${v.title}”?\n\nThe video file and thumbnail will be removed. This cannot be undone.`)) return;
+  try {
+    const paths = [v.storagePath, v.thumbnailPath].filter(Boolean);
+    for (const p of paths) { try { await deleteObject(sref(storage, p)); } catch (e) { if (!String(e.code).includes('object-not-found')) throw e; } }
+    await deleteDoc(doc(db, 'videos', id)); toast('Video deleted.', 'ok'); closeModal(); loadList();
+  } catch (x) { adminErr(x); }
+}
+$('#v-search').addEventListener('input', debounce(resetList)); $('#v-filter').addEventListener('change', resetList); $('#v-sort').addEventListener('change', resetList);
+$('#v-next').onclick = () => { if (L.hasNext) { L.page++; loadList(); scrollTo({ top: 0, behavior: 'smooth' }); } };
+$('#v-prev').onclick = () => { if (L.page) { L.page--; loadList(); scrollTo({ top: 0, behavior: 'smooth' }); } };
+function closeModal() { show('modal', false); $('#modal-card').innerHTML = ''; }
+$('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').classList.contains('hidden')) closeModal(); });
+function openModal(id, v) {
+  let nt = null; const link = `${SITE_URL}index.html#/watch/${id}`;
+  $('#modal-card').innerHTML = `<h2>Video details</h2><dl class="kv"><dt>Status</dt><dd><span class="badge ${v.published ? 'pub' : 'draft'}">${v.published ? 'Published' : 'Unpublished'}</span></dd><dt>Duration</dt><dd>${fmtDuration(v.duration)}</dd><dt>File size</dt><dd>${fmtSize(v.fileSize)}</dd><dt>Type</dt><dd>${esc(v.mimeType)}</dd><dt>Views</dt><dd>${Number(v.viewCount || 0).toLocaleString()}</dd><dt>Uploaded</dt><dd>${fmtDate(v.createdAt, true)}</dd><dt>Updated</dt><dd>${fmtDate(v.updatedAt, true)}</dd><dt>Storage path</dt><dd><code>${esc(v.storagePath)}</code></dd><dt>Share link</dt><dd>${v.published ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(link)}</a>` : '<span class="hint">Publish to get a public link</span>'}</dd></dl>
+  <h2>Edit</h2><form id="edit-form"><div class="field"><label>Title *</label><input class="input" id="e-title" maxlength="150" required value="${esc(v.title)}"></div><div class="field"><label>Description</label><textarea class="input" id="e-desc" maxlength="5000">${esc(v.description || '')}</textarea></div>
+  <div class="row2"><div class="field"><label>Category</label><select class="input" id="e-cat">${CATEGORIES.map((c) => `<option ${c === v.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div><div class="field"><label>Visibility</label><select class="input" id="e-pub"><option value="true" ${v.published ? 'selected' : ''}>Published</option><option value="false" ${!v.published ? 'selected' : ''}>Unpublished</option></select></div></div>
+  <div class="field"><label>Thumbnail</label><div class="thumb-prev" id="e-thumb">${v.thumbnailUrl ? `<img src="${esc(v.thumbnailUrl)}" alt="">` : 'No thumbnail'}</div><div><button class="btn small" type="button" id="e-thumb-btn" style="margin-top:8px">Change thumbnail…</button><input type="file" id="e-thumb-file" accept="image/jpeg,image/png,image/webp" class="hidden"></div></div>
+  <p class="err" id="e-err"></p><div class="modal-actions"><button class="btn danger" type="button" id="e-del" style="margin-right:auto">Delete video</button><button class="btn" type="button" id="e-close">Close</button><button class="btn primary" type="submit" id="e-save">Save changes</button></div></form>`;
+  show('modal'); $('#e-close').onclick = closeModal; $('#e-del').onclick = () => delFlow(id, v); $('#e-thumb-btn').onclick = () => $('#e-thumb-file').click();
+  $('#e-thumb-file').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (!IMG_EXT[f.type]) { toast('Thumbnail must be JPEG, PNG or WebP.', 'error'); return; } if (f.size > MAX_THUMB_BYTES) { toast('Thumbnail must be 5 MB or smaller.', 'error'); return; } nt = f; $('#e-thumb').innerHTML = `<img alt="" src="${URL.createObjectURL(f)}">`; };
+  $('#edit-form').onsubmit = async (e) => {
+    e.preventDefault(); const btn = $('#e-save'); btn.disabled = true; btn.textContent = 'Saving…'; $('#e-err').textContent = '';
+    try {
+      const f = {}, title = $('#e-title').value.trim(); if (!title) throw new Error('Title is required.');
+      if (title !== v.title) { f.title = title; f.searchTokens = searchTokens(title); }
+      const desc = $('#e-desc').value.trim(); if (desc !== (v.description || '')) f.description = desc;
+      if ($('#e-cat').value !== v.category) f.category = $('#e-cat').value;
+      const pub = $('#e-pub').value === 'true'; if (pub !== v.published) f.published = pub;
+      let oldThumb = '';
+      if (nt) { const type = IMG_EXT[nt.type] ? nt.type : 'image/jpeg', path = `thumbnails/${id}/thumb-${Date.now()}.${IMG_EXT[type]}`, r = sref(storage, path); await uploadBytes(r, nt, { contentType: type, cacheControl: 'public,max-age=31536000' }); f.thumbnailUrl = await getDownloadURL(r); f.thumbnailPath = path; oldThumb = v.thumbnailPath || ''; }
+      if (!Object.keys(f).length) { toast('No changes to save.'); btn.disabled = false; btn.textContent = 'Save changes'; return; }
+      await patch(id, f); if (oldThumb) deleteObject(sref(storage, oldThumb)).catch(() => {});
+      toast('Changes saved.', 'ok'); closeModal(); loadList();
+    } catch (x) { $('#e-err').textContent = errMsg(x); btn.disabled = false; btn.textContent = 'Save changes'; }
+  };
+}
+
+
+// ================================== START ==================================
+window.addEventListener('hashchange', () => { if (adminOk) adminTab(); });
+adminEnter();
+</script>
+</body>
+</html>
